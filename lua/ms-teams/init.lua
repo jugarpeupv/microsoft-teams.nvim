@@ -93,8 +93,8 @@ function M.setup(opts)
   vim.schedule(clear_ms_teams_winfixwidth)
 
   -- autostart if configured: watch.enabled=true
-  -- timer runs via vim.uv (vim.loop) -> sigue disparando aunque el foco esté en Chrome,
-  -- mientras el proceso nvim siga vivo. No necesita focus.
+  -- timer runs via vim.uv (vim.loop) -> keeps firing even when focus is in Chrome,
+  -- as long as the nvim process stays alive. No focus needed.
   if config.options.watch and config.options.watch.enabled then
     vim.defer_fn(function() pcall(require("ms-teams.watch").start) end, 1000)
   end

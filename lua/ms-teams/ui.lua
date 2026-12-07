@@ -2127,7 +2127,7 @@ function M.pick_chats()
       local empty_lines = {
         empty_header,
         "",
-        "_no matches_ — / para buscar, R refresh, q close",
+        "_no matches_ — / to search, R refresh, q close",
         "",
       }
       set_list_lines(empty_lines)
@@ -2166,7 +2166,7 @@ function M.pick_chats()
       if cid then sort_unread[cid] = has_unread(c) end
     end
     table.sort(chats, function(a, b)
-      -- pin 48:notes siempre arriba como en Teams
+      -- pin 48:notes always on top like in Teams
       if nv(a.id)=="48:notes" then return true end
       if nv(b.id)=="48:notes" then return false end
       local au = sort_unread[nv(a.id)] == true
@@ -2178,7 +2178,7 @@ function M.pick_chats()
       local bl = bp or nv(b.lastUpdatedDateTime) or ""
       return al > bl
     end)
-    -- si 48:notes no estaba, ya lo inyectó graph.lua:70, pero asegura que no quede fuera del top 30
+    -- if 48:notes was missing, graph.lua:70 already injected it, but make sure it stays inside the top 30
     do
       local idx=nil; for i,c in ipairs(chats) do if nv(c.id)=="48:notes" then idx=i; break end end
       if idx and idx>1 then local n=table.remove(chats, idx); table.insert(chats,1,n) end
@@ -2669,7 +2669,7 @@ function M.pick_chats()
             if name:find(q,1,true) or mstr:find(q,1,true) or tstr:find(q,1,true) then table.insert(filt,c) end
           end
           render_and_bind(filt, chats_to_filter, false, q_raw)
-          vim.notify(string.format("found %d/%d for \"%s\" (meetings incluidos, oneOnOne primero)",#filt,#chats_to_filter,q_raw),vim.log.levels.INFO)
+          vim.notify(string.format("found %d/%d for \"%s\" (meetings included, oneOnOne first)",#filt,#chats_to_filter,q_raw),vim.log.levels.INFO)
         end
         if #all_for_search < 100 then
           vim.notify("searching over more chats (async, up to 500)...",vim.log.levels.INFO)
@@ -2717,7 +2717,7 @@ function M.pick_chats()
       channel_probe_force_next = true
       require("ms-teams.graph").list_chats(function(nc,err)
         if err then vim.notify("refresh failed: "..err,vim.log.levels.ERROR); return end
-        -- Preservar members ya enriquecidos del cache anterior si el nuevo chat no los trae
+        -- Preserve members already enriched from the previous cache if the new chat does not include them
         local old_members_by_id = {}
         for _, oc in ipairs(all_for_search or {}) do
           if oc ~= vim.NIL and nv(oc.id) and oc.members and type(oc.members) == "table" and #oc.members > 0 then
@@ -2768,14 +2768,14 @@ function M.pick_chats()
       if not ok or not line_to_chat[lnum] then vim.notify("no chat on this line", vim.log.levels.WARN); return end
       local chat = line_to_chat[lnum]
       local cid = nv(chat.id)
-      if not cid then vim.notify("chat sin id", vim.log.levels.WARN); return end
-      if cid == "48:notes" then vim.notify("Notes [48:notes] no se puede ocultar", vim.log.levels.WARN); return end
+      if not cid then vim.notify("chat has no id", vim.log.levels.WARN); return end
+      if cid == "48:notes" then vim.notify("Notes [48:notes] cannot be hidden", vim.log.levels.WARN); return end
       local name = format_chat(chat)
       vim.ui.input({ prompt = string.format('Are you sure you want to hide "%s"? (y/N): ', name) }, function(ans)
         if not ans or ans:lower() ~= "y" then vim.notify("cancelled", vim.log.levels.INFO); return end
         vim.notify("hiding " .. name .. "...", vim.log.levels.INFO)
         require("ms-teams.graph").hide_chat(cid, function(_, err)
-          -- persiste local aunque falle Graph (Chat.Read sin ReadWrite)
+          -- persists locally even if Graph fails (Chat.Read without ReadWrite)
           local hidden2 = load_hidden()
           local already=false; for _,id in ipairs(hidden2) do if id==cid then already=true; break end end
           if not already then table.insert(hidden2, cid); save_hidden(hidden2) end
@@ -2787,7 +2787,7 @@ function M.pick_chats()
             if vim.api.nvim_buf_is_valid(buf) then
               render_and_bind(new_all, new_all, false, current_filter or "")
               if err then
-                vim.notify('hidden locally "' .. name .. '" (Graph hide necesita Chat.ReadWrite → oculto persistente fuera del top 20, R lo respeta)', vim.log.levels.WARN)
+                vim.notify('hidden locally "' .. name .. '" (Graph hide requires Chat.ReadWrite → hidden persistently outside the top 20, R respects it)', vim.log.levels.WARN)
               else
                 vim.notify('hidden "' .. name .. '" (Graph hideForUser)', vim.log.levels.INFO)
               end
@@ -3008,7 +3008,7 @@ function M.pick_chats()
         vim.notify("refreshing...", vim.log.levels.INFO)
         require("ms-teams.graph").list_chats(function(nc, err)
           if err then vim.notify("refresh failed: " .. err, vim.log.levels.ERROR); return end
-          -- Preservar members ya enriquecidos si el nuevo fetch no los trae
+          -- Preserve members already enriched if the new fetch does not include them
           local old_mem = {}
           if ok and old_all then
             for _, oc in ipairs(old_all) do
@@ -3163,7 +3163,7 @@ function M.pick_chats()
   apply_list_folds(vim.api.nvim_get_current_win())
   graph.list_chats(function(chats, err)
     if err then vim.notify("ms-teams list_chats: "..err,vim.log.levels.ERROR); return end
-    -- Preservar members si venían de cache anterior
+    -- Preserve members if they came from the previous cache
     local old_cached = cache.load("chats", 3600)
     if old_cached and old_cached.chats then
       local mem_map = {}
@@ -3178,7 +3178,7 @@ function M.pick_chats()
         end
       end
     end
-    -- asegura 48:notes (self real con 123/hola + link 19/01/2024) aunque /me/chats no lo pagina con limit 100
+    -- ensure 48:notes (real self chat with 123/hola + 19/01/2024 link) even if /me/chats does not paginate it with limit 100
     local has_notes = false
     for _,c in ipairs(chats or {}) do if nv(c.id)=="48:notes" then has_notes=true; break end end
     local function finish(all)
@@ -3397,12 +3397,12 @@ function M.refresh_chats_background(cb)
     return
   end
   refresh_inflight = true
-  vim.notify("MSTeams: actualizando listado de chats en segundo plano...", vim.log.levels.INFO)
+  vim.notify("MSTeams: updating chat list in the background...", vim.log.levels.INFO)
   graph.list_chats(function(new_chats, err)
     refresh_inflight = false
     if err or not new_chats then
       vim.schedule(function()
-        vim.notify("MSTeams: error al actualizar listado de chats: " .. tostring(err), vim.log.levels.WARN)
+        vim.notify("MSTeams: failed to update chat list: " .. tostring(err), vim.log.levels.WARN)
         if cb then cb(nil, err) end
       end)
       return
@@ -3425,7 +3425,7 @@ function M.refresh_chats_background(cb)
             end
           end
         end
-        vim.notify("MSTeams: listado de chats actualizado", vim.log.levels.INFO)
+        vim.notify("MSTeams: chat list updated", vim.log.levels.INFO)
         if cb then cb(all_chats, nil) end
       end)
     end
@@ -6535,7 +6535,7 @@ function M.show_messages(chat, open)
       end, nl)
     end
 
-    -- compose split dedicado (opción 1): S abre buffer editable con todos tus atajos, <C-s> envía
+    -- dedicated compose split (option 1): S opens an editable buffer with all your shortcuts, <C-s> sends
     local compose_buf = nil
     local function send_compose()
       if not compose_buf or not vim.api.nvim_buf_is_valid(compose_buf) then
@@ -7170,7 +7170,7 @@ function M.show_messages(chat, open)
             local bufname = "ms-teams://chat/" .. safe_id_cache
             for _, b in ipairs(vim.api.nvim_list_bufs()) do
               if vim.api.nvim_buf_is_valid(b) and vim.api.nvim_buf_get_name(b):find(bufname,1,true) then
-                vim.notify("Teams: chat actualizado ("..#fresh.." msgs) — pulsa R para refrescar", vim.log.levels.INFO)
+                vim.notify("Teams: chat updated ("..#fresh.." msgs) — press R to refresh", vim.log.levels.INFO)
                 break
               end
             end
@@ -7519,7 +7519,7 @@ function M.new_chat()
   end
   local finder = finders.new_table({ results = {}, entry_maker = function(entry) return { value = entry, display = entry.display, ordinal = entry.name .. " " .. entry.mail } end })
   local picker = pickers.new({}, {
-      prompt_title = "Teams New Chat (escribe para buscar en servidor)",
+      prompt_title = "Teams New Chat (type to search the server)",
       finder = finder,
       sorter = conf.values.generic_sorter({}),
       attach_mappings = function(prompt_bufnr, map)
@@ -8315,7 +8315,7 @@ function M.pick_teams()
       table.insert(empty_lines, "")
       table.insert(empty_lines, partial_reason
         and ("_" .. partial_reason .. "_")
-        or "_no teams found_ — / para buscar, R refresh, q close")
+        or "_no teams found_ — / to search, R refresh, q close")
       table.insert(empty_lines, "")
       vim.api.nvim_buf_set_lines(buf, 0, -1, false, empty_lines)
       return

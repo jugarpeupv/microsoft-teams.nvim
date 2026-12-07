@@ -247,7 +247,7 @@ local function notify(chat, preview)
   local raw = nv(preview.body)
   if type(raw) == "table" then raw = nv(raw.content) end
   local body = strip_html(raw or nv(preview.summary) or "")
-  if body == "" then body = nv(preview.messageType) or "nuevo mensaje" end
+  if body == "" then body = nv(preview.messageType) or "new message" end
   local sender = nil
   local pf = nv(preview.from)
   if pf then
@@ -421,7 +421,7 @@ local function do_poll()
       end
       initialized = true
       if w.debug then
-        vim.schedule(function() vim.notify(string.format("MSTeams watch iniciado (%d chats)", #chats), vim.log.levels.INFO) end)
+        vim.schedule(function() vim.notify(string.format("MSTeams watch started (%d chats)", #chats), vim.log.levels.INFO) end)
       end
       return
     end
@@ -434,7 +434,7 @@ local function do_poll()
       if not pid then goto continue end
        local prev = seen[cid]
        if prev == nil then
-         -- new chat apareció
+         -- new chat appeared
          seen[cid] = pid
          if has_unread(chat) then
            ui.update_chat_list_unread_state(cid, true)
@@ -459,7 +459,7 @@ function M.start(opts)
   -- allow override interval for this start
   if opts.interval_ms then config.options.watch.interval_ms = opts.interval_ms end
   if timer then
-    vim.notify("MSTeams watch ya activo", vim.log.levels.INFO)
+    vim.notify("MSTeams watch already running", vim.log.levels.INFO)
     return timer
   end
   -- Steal the watch from any older instance: the editor the user just started
@@ -475,18 +475,18 @@ function M.start(opts)
 
   local uv = vim.uv or vim.loop
   timer = uv.new_timer()
-  -- Poll lo hace vim.schedule_wrap -> corre en main loop aunque el foco esté en Chrome
-  -- vim.uv timers siguen disparando mientras el proceso nvim esté vivo (no necesita focus)
+  -- Poll is wrapped in vim.schedule_wrap -> runs on the main loop even when focus is in Chrome
+  -- vim.uv timers keep firing while the nvim process is alive (no focus needed)
   timer:start(0, interval, vim.schedule_wrap(do_poll))
   acquire_lock()
 
-  vim.notify(string.format("MSTeams watch iniciado (cada %ds) — notifier: %s", interval / 1000, get_notifier() or "vim.notify"), vim.log.levels.INFO)
+  vim.notify(string.format("MSTeams watch started (every %ds) — notifier: %s", interval / 1000, get_notifier() or "vim.notify"), vim.log.levels.INFO)
   return timer
 end
 
 function M.stop(quiet)
   if not timer then
-    if not quiet then vim.notify("MSTeams watch no activo", vim.log.levels.WARN) end
+    if not quiet then vim.notify("MSTeams watch is not running", vim.log.levels.WARN) end
     return
   end
   timer:stop()
@@ -494,7 +494,7 @@ function M.stop(quiet)
   timer = nil
   polling = false
   release_lock_if_owner()
-  if not quiet then vim.notify("MSTeams watch detenido", vim.log.levels.INFO) end
+  if not quiet then vim.notify("MSTeams watch stopped", vim.log.levels.INFO) end
 end
 
 function M.restart()
@@ -509,8 +509,8 @@ end
 
 function M.status()
   local on = timer ~= nil
-  local msg = on and string.format("watch activo (cada %ds) notifier=%s", (config.options.watch.interval_ms or 60000)/1000, get_notifier() or "vim.notify")
-    or "watch inactivo"
+  local msg = on and string.format("watch running (every %ds) notifier=%s", (config.options.watch.interval_ms or 60000)/1000, get_notifier() or "vim.notify")
+    or "watch not running"
   vim.notify("MSTeams " .. msg, vim.log.levels.INFO)
   return on
 end
@@ -522,10 +522,10 @@ end
 -- for manual trigger without waiting interval
 function M.poll_once(quiet)
   do_poll()
-  if not quiet then vim.notify("MSTeams watch: poll manual disparado", vim.log.levels.INFO) end
+  if not quiet then vim.notify("MSTeams watch: manual poll triggered", vim.log.levels.INFO) end
 end
 
--- reset internal seen (útil tras :MSTeamsChats)
+-- reset internal seen (useful after :MSTeamsChats)
 function M.reset_seen()
   seen = {}
   initialized = false

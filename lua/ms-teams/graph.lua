@@ -260,7 +260,7 @@ function M.list_messages_until_read(chat_id, last_read_iso, cb)
 end
 
 function M.get_chat(chat_id, cb)
-  -- 48:notes y oneOnOne con members truncado (limit=500 quita $expand) necesitan fetch directo
+  -- 48:notes and oneOnOne with truncated members (limit=500 drops $expand) need a direct fetch
   graph_request_async("read", "GET", "/chats/" .. chat_id .. "?$expand=members,lastMessagePreview", nil, function(j, err)
     if not j then
       -- fallback: /chats/{id}/members
@@ -702,7 +702,7 @@ function M.get_me(cb)
 end
 
 local function get_user_identity(cb)
-  -- 1. Intentar decodificar directamente del token actual en memoria (sin llamadas extra a Graph)
+  -- 1. Try to decode directly from the current in-memory token (no extra Graph calls)
   local auth = require("ms-teams.auth")
   local token = auth.get_token("read")
   if token and type(token) == "string" then
@@ -719,7 +719,7 @@ local function get_user_identity(cb)
     end
   end
 
-  -- 2. Fallback: llamadas API /me y /organization (si davmail está deshabilitado o token opaco)
+  -- 2. Fallback: /me and /organization API calls (if davmail is disabled or the token is opaque)
   graph_request_async("read", "GET", "/me?$select=id", nil, function(me, err)
     if not me or not me.id then cb(nil, nil, err or "no user id"); return end
     graph_request_async("read", "GET", "/organization?$select=id", nil, function(org, _)
@@ -730,13 +730,13 @@ local function get_user_identity(cb)
 end
 
 function M.hide_chat(chat_id, cb)
-  if chat_id == "48:notes" then cb(nil, "48:notes (Notes) no se puede ocultar"); return end
+  if chat_id == "48:notes" then cb(nil, "48:notes (Notes) cannot be hidden"); return end
   get_user_identity(function(user_id, tenant_id, err)
     if not user_id then cb(nil, err or "could not retrieve user identity"); return end
     local body = { user = { id = user_id, tenantId = tenant_id } }
     graph_request_async("read", "POST", "/chats/" .. chat_id .. "/hideForUser", body, function(j, err2)
       if j or not err2 then cb(j or {}, nil); return end
-      -- fallback DELETE para group donde eres owner
+      -- fallback DELETE for a group you own
       graph_request_async("read", "DELETE", "/chats/" .. chat_id, nil, function(j2, err3)
         if j2 or not err3 then cb(j2 or {}, nil); return end
         cb(nil, err2)

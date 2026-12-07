@@ -1,4 +1,4 @@
--- Reutiliza token DavMail y obtiene Access Token para Microsoft Graph API
+-- Reuse the DavMail token and obtain an Access Token for the Microsoft Graph API
 local M = {}
 
 local function find_davmail_jar()
