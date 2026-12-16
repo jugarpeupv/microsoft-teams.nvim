@@ -457,6 +457,20 @@ local function has_unread_in_open_buffers(chat)
   return false
 end
 
+-- Local unread evidence for a chat: open detail buffers are fresher than the
+-- disk cache and win, then cached messages filtered through is_message_unread
+-- (same predicate the detail pane uses, so list and detail agree).
+local function has_unread_local_evidence(chat)
+  if has_unread_in_open_buffers(chat) then return true end
+  local ok, cached = pcall(require("ms-teams.cache").load, "messages_" .. (nv(chat.id) or ""):gsub("[^%w%-_:.]", "_"):sub(1,60))
+  if ok and cached and cached.messages then
+    for _, m in ipairs(cached.messages) do
+      if m ~= vim.NIL and is_message_unread(m, chat) then return true end
+    end
+  end
+  return false
+end
+
 local function has_unread(chat)
   local cache = require("ms-teams.cache")
   local override = nv(chat.chatType) == "channel" and channel_last_read(nv(chat.id))
@@ -473,18 +487,24 @@ local function has_unread(chat)
     -- Graph uses the epoch placeholder when it has no read timestamp. For a
     -- real recent message from someone else, treat it as unread; old/absent
     -- previews stay unknown so stale history does not light up.
-    if not (preview and not is_system_message(preview)) then return false end
-    local lu = nv(preview.createdDateTime)
-    if not lu or not recent_enough(lu) then return false end
-    local pFrom = nv(preview.from) and nv(nv(preview.from).user)
-    if (pFrom and is_from_me(pFrom)) or nv(preview.isOwned) == true then return false end
-    return true
+    if preview and not is_system_message(preview) then
+      local lu = nv(preview.createdDateTime)
+      if not lu or not recent_enough(lu) then return false end
+      local pFrom = nv(preview.from) and nv(nv(preview.from).user)
+      if (pFrom and is_from_me(pFrom)) or nv(preview.isOwned) == true then return false end
+      return true
+    end
+    -- The preview can be a system event (member added, call, rename...) that
+    -- replaced an earlier real unread message from someone else. Check local
+    -- evidence before declaring the chat read.
+    return has_unread_local_evidence(chat)
   end
   if preview and is_system_message(preview) then
     -- Member joined/left, call events, renames, etc. are not new messages in
-    -- Teams; only honor an explicit local "mark unread" override.
+    -- Teams; only honor an explicit local "mark unread" override, or real
+    -- unread messages hidden behind the system preview in local evidence.
     if override and is_epoch_read(override) then return true end
-    return false
+    return has_unread_local_evidence(chat)
   end
   local lu = preview and nv(preview.createdDateTime)
   if not lu then
@@ -1249,10 +1269,10 @@ local function format_date(iso)
 end
 
 local function set_listed_scratch(buf, name)
-  vim.api.nvim_buf_set_option(buf, "buftype", "nofile")
-  vim.api.nvim_buf_set_option(buf, "bufhidden", "hide")
-  vim.api.nvim_buf_set_option(buf, "swapfile", false)
-  vim.api.nvim_buf_set_option(buf, "buflisted", true)
+  vim.bo[buf].buftype = "nofile"
+  vim.bo[buf].bufhidden = "hide"
+  vim.bo[buf].swapfile = false
+  vim.bo[buf].buflisted = true
   local ok, err = pcall(vim.api.nvim_buf_set_name, buf, name)
   if not ok then
     pcall(vim.api.nvim_buf_set_name, buf, name .. " " .. vim.fn.strftime("%H%M%S"))
@@ -1913,7 +1933,7 @@ end
 function M.pick_chats()
   local cache = require("ms-teams.cache")
   local buf = vim.api.nvim_create_buf(true, false)
-  vim.api.nvim_buf_set_option(buf, "filetype", "markdown")
+  vim.bo[buf].filetype = "ms-teams"
   set_listed_scratch(buf, "ms-teams://list-chats")
   vim.bo[buf].modifiable = false
   -- all writes go through here: with nomodifiable, stray keystrokes can no
@@ -2550,7 +2570,7 @@ function M.pick_chats()
     -- restart treesitter only if not active (:e detaches it); restarting on
     -- every background render re-highlights the whole buffer = flicker
     vim.defer_fn(function()
-      if vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].filetype == "markdown" then
+      if vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].filetype == "ms-teams" then
         local ok_hl, active = pcall(function() return vim.treesitter.highlighter.active[buf] end)
         if not (ok_hl and active) then
           pcall(vim.treesitter.start, buf)
@@ -3917,7 +3937,7 @@ local function open_search_buffer(chat, query, detail_buf)
   local safe_name = to_ascii(title):gsub("[^%w%-_ %.]", "_"):gsub("%s+", "-"):sub(1, 30)
   local safe_q = query:gsub("[^%w%-_]", "_"):sub(1, 20)
   local buf = vim.api.nvim_create_buf(true, false)
-  vim.api.nvim_buf_set_option(buf, "filetype", "markdown")
+  vim.bo[buf].filetype = "ms-teams"
   set_listed_scratch(buf, "ms-teams://search/" .. safe_name .. "/" .. safe_q)
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, {
     "# Search \"" .. query .. "\" in " .. title,
@@ -4223,7 +4243,7 @@ function M.show_user_detail(user_id, open_mode, fallback)
     fb_name = nv(fallback)
   end
   local buf = vim.api.nvim_create_buf(true, false)
-  vim.api.nvim_buf_set_option(buf, "filetype", "markdown")
+  vim.bo[buf].filetype = "ms-teams"
   set_listed_scratch(buf, "ms-teams://user-detail/" .. user_id)
   vim.api.nvim_buf_set_var(buf, "ms_teams_user_id", user_id)
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "# User", "", "_loading profile..._", "" })
@@ -4508,9 +4528,9 @@ open_keymap_float = function(title, items)
   width = math.min(width + 2, math.max(20, vim.o.columns - 4))
   local height = math.min(#lines, math.max(3, vim.o.lines - 6))
   local buf = vim.api.nvim_create_buf(false, true)
-  vim.api.nvim_buf_set_option(buf, "filetype", "markdown")
-  vim.api.nvim_buf_set_option(buf, "bufhidden", "wipe")
-  vim.api.nvim_buf_set_option(buf, "swapfile", false)
+  vim.bo[buf].filetype = "ms-teams"
+  vim.bo[buf].bufhidden = "wipe"
+  vim.bo[buf].swapfile = false
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   local row = math.max(0, math.floor((vim.o.lines - height) / 2) - 1)
   local col = math.max(0, math.floor((vim.o.columns - width) / 2))
@@ -4650,10 +4670,10 @@ function M.new_meeting(default_date, on_created)
   end
 
   local buf = vim.api.nvim_create_buf(true, false)
-  vim.api.nvim_buf_set_option(buf, "buftype", "acwrite")
-  vim.api.nvim_buf_set_option(buf, "swapfile", false)
-  vim.api.nvim_buf_set_option(buf, "buflisted", true)
-  vim.api.nvim_buf_set_option(buf, "filetype", "markdown")
+  vim.bo[buf].buftype = "acwrite"
+  vim.bo[buf].swapfile = false
+  vim.bo[buf].buflisted = true
+  vim.bo[buf].filetype = "ms-teams"
   pcall(vim.api.nvim_buf_set_name, buf, "ms-teams://meeting-new")
   local function keymap_items()
     return collect_keymap_items("new_meeting", {
@@ -4823,13 +4843,13 @@ function M.new_meeting(default_date, on_created)
       payload.body = { contentType = "text", content = v.description }
     end
     creating = true
-    vim.api.nvim_buf_set_option(buf, "modifiable", false)
+    vim.bo[buf].modifiable = false
     vim.notify("creating Teams meeting...", vim.log.levels.INFO)
     graph.create_event(payload, function(ev, err)
       vim.schedule(function()
         creating = false
         if not vim.api.nvim_buf_is_valid(buf) then return end
-        vim.api.nvim_buf_set_option(buf, "modifiable", true)
+        vim.bo[buf].modifiable = true
         if err or not ev then
           vim.notify("create meeting failed: " .. tostring(err), vim.log.levels.ERROR)
           return
@@ -4874,7 +4894,7 @@ local function open_schedule_buf(name, open_mode)
   end
   if not buf then
     buf = vim.api.nvim_create_buf(true, false)
-    vim.api.nvim_buf_set_option(buf, "filetype", "markdown")
+    vim.bo[buf].filetype = "ms-teams"
     set_listed_scratch(buf, name)
   end
   local win = vim.fn.bufwinid(buf)
@@ -4891,7 +4911,7 @@ local function open_schedule_buf(name, open_mode)
     vim.api.nvim_win_set_buf(0, buf)
     pcall(vim.cmd, "resize " .. min_height)
   end
-  pcall(vim.api.nvim_buf_set_option, buf, "buflisted", true)
+  pcall(function() vim.bo[buf].buflisted = true end)
   vim.wo.wrap = false
   local wrap_grp = vim.api.nvim_create_augroup("MsTeamsScheduleWrap" .. buf, { clear = true })
   vim.api.nvim_create_autocmd("BufWinEnter", {
@@ -5142,10 +5162,10 @@ function M.show_meeting(event, open_mode)
   end
   if not buf then
     buf = vim.api.nvim_create_buf(true, false)
-    vim.api.nvim_buf_set_option(buf, "filetype", "markdown")
+    vim.bo[buf].filetype = "ms-teams"
     set_listed_scratch(buf, bufname)
   end
-  pcall(vim.api.nvim_buf_set_option, buf, "buflisted", true)
+  pcall(function() vim.bo[buf].buflisted = true end)
   local win = vim.fn.bufwinid(buf)
   if win ~= -1 then
     vim.api.nvim_set_current_win(win)
@@ -5911,7 +5931,7 @@ function M.show_messages(chat, open)
         end
       else
         buf = vim.api.nvim_create_buf(true, false)
-        vim.api.nvim_buf_set_option(buf, "filetype", "markdown")
+        vim.bo[buf].filetype = "ms-teams"
       end
     end
     local title = format_chat(chat) or nv(chat.topic) or nv(chat.chatType) or chat_id
@@ -6548,11 +6568,11 @@ function M.show_messages(chat, open)
       -- must not scroll the chat to the end
       local chat_win = vim.fn.bufwinid(buf)
       local chat_view = chat_win ~= -1 and vim.api.nvim_win_call(chat_win, function() return vim.fn.winsaveview() end) or nil
-      vim.api.nvim_buf_set_option(compose_buf, "modifiable", false)
+      vim.bo[compose_buf].modifiable = false
       graph.send_message(chat_id, text, function(_, err)
         vim.schedule(function()
           if compose_buf and vim.api.nvim_buf_is_valid(compose_buf) then
-            vim.api.nvim_buf_set_option(compose_buf, "modifiable", true)
+            vim.bo[compose_buf].modifiable = true
           end
           if err then vim.notify("send failed: " .. err, vim.log.levels.ERROR); return end
           vim.notify("sent", vim.log.levels.INFO)
@@ -6646,10 +6666,10 @@ function M.show_messages(chat, open)
       if not compose_buf or not vim.api.nvim_buf_is_valid(compose_buf) then
         compose_buf = vim.api.nvim_create_buf(false, true)
         vim.api.nvim_buf_set_name(compose_buf, cname)
-        vim.api.nvim_buf_set_option(compose_buf, "buftype", "acwrite")
-        vim.api.nvim_buf_set_option(compose_buf, "bufhidden", "hide")
-        vim.api.nvim_buf_set_option(compose_buf, "swapfile", false)
-        vim.api.nvim_buf_set_option(compose_buf, "filetype", "markdown")
+        vim.bo[compose_buf].buftype = "acwrite"
+        vim.bo[compose_buf].bufhidden = "hide"
+        vim.bo[compose_buf].swapfile = false
+        vim.bo[compose_buf].filetype = "ms-teams"
         vim.api.nvim_buf_set_var(compose_buf, "ms_teams_compose_chat_id", chat_id)
         vim.keymap.set({ "n", "i" }, "<C-s>", send_compose, { buffer = compose_buf, desc = "Teams send compose" })
         vim.keymap.set({ "n", "i" }, "<C-p>", paste_image_to_compose, { buffer = compose_buf, desc = "Teams paste clipboard image" })
@@ -7183,7 +7203,7 @@ function M.show_messages(chat, open)
 
   -- cache miss: show loading then fetch
   local loading_buf = vim.api.nvim_create_buf(true, false)
-  vim.api.nvim_buf_set_option(loading_buf, "filetype", "markdown")
+  vim.bo[loading_buf].filetype = "ms-teams"
   local chat_name2 = format_chat(chat) or (nv(chat.topic) or nv(chat.chatType) or chat_id)
   local safe_name2 = to_ascii(chat_name2):gsub("[^%w%-_ %.]", "_"):gsub("%s+", "-"):sub(1, 40)
   set_listed_scratch(loading_buf, "ms-teams://chat/" .. safe_name2 .. "__" .. safe_id_cache)
@@ -7232,7 +7252,7 @@ function M.show_reactions(detail_buf, chat, open_mode)
   -- seed identity from members: reactants we never saw must resolve by name
   if chat then get_chat_members(chat) end
   local rbuf = vim.api.nvim_create_buf(true, false)
-  vim.api.nvim_buf_set_option(rbuf, "filetype", "markdown")
+  vim.bo[rbuf].filetype = "ms-teams"
   set_listed_scratch(rbuf, "ms-teams://reactions/" .. ((nv(m.id) or "x"):sub(1, 12)))
   local from = sender_display_name(nv(m.from)) or "System"
   local dt = format_date(nv(m.createdDateTime) or "")
@@ -7329,7 +7349,7 @@ end
 
 function M.show_participants(chat)
   local buf = vim.api.nvim_create_buf(true, false)
-  vim.api.nvim_buf_set_option(buf, "filetype", "markdown")
+  vim.bo[buf].filetype = "ms-teams"
   set_listed_scratch(buf, "ms-teams://chat/" .. (nv(chat.id) or "unknown"):gsub("[^%w%-_:.]", "_"):sub(1, 50) .. "/participants")
   local title = "# Participants: " .. (nv(chat.topic) or nv(chat.chatType) or nv(chat.id) or "chat")
   local line_user = {}
@@ -8253,7 +8273,7 @@ function M.pick_teams()
     cached = nil
   end
   local buf = vim.api.nvim_create_buf(true, false)
-  vim.api.nvim_buf_set_option(buf, "filetype", "markdown")
+  vim.bo[buf].filetype = "ms-teams"
   set_listed_scratch(buf, "ms-teams://teams")
   local current_filter = nil
   local show_all_limit = false

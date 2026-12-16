@@ -92,6 +92,10 @@ function M.setup(opts)
   })
   vim.schedule(clear_ms_teams_winfixwidth)
 
+  -- ms-teams buffers keep their own filetype, highlighted as markdown
+  pcall(vim.treesitter.language.register, "markdown", "ms-teams")
+
+
   -- autostart if configured: watch.enabled=true
   -- timer runs via vim.uv (vim.loop) -> keeps firing even when focus is in Chrome,
   -- as long as the nvim process stays alive. No focus needed.
