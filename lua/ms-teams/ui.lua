@@ -2087,10 +2087,7 @@ function M.pick_chats()
           require("ms-teams.graph").list_teams(function(nt, err, meta)
             if err or not nt or #nt == 0 then return end
             if meta and (meta.stale or meta.partial or meta.cached) then
-              if meta and meta.stale then
-                teams_partial_reason = "teams list cached; refresh unavailable (throttled)"
-                repaint()
-              end
+              -- silent background refresh: cached teams already rendered
               return
             end
             teams_data = nt
@@ -8509,8 +8506,7 @@ function M.pick_teams()
         require("ms-teams.graph").list_teams(function(new_teams, err, meta)
           if err or not new_teams or #new_teams == 0 then return end
           if meta and meta.stale then
-            partial_reason = "teams list cached; refresh unavailable (throttled)"
-            if vim.api.nvim_buf_is_valid(buf) then render_and_bind(teams_data or new_teams, true) end
+            -- silent background refresh: cached teams already rendered
             return
           end
           if meta and (meta.partial or meta.cached) then return end

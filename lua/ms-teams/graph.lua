@@ -752,8 +752,12 @@ end
 local TEAMS_TTL = 86400
 local TEAMS_JOINED_TTL = 3600
 local TEAMS_THROTTLE_COOLDOWN = 900
+local TEAMS_BACKOFF_COOLDOWN = 60
+local TEAMS_FORCE_MIN_INTERVAL = 60
 local teams_inflight = nil -- { cb, ... } while one request is in flight
 local teams_throttle_until = 0
+local teams_backoff_until = 0
+local teams_last_fetch = 0
 M.TEAMS_CACHE_TTL = TEAMS_TTL
 
 local function is_teams_throttle(err)
@@ -788,22 +792,24 @@ function M.list_teams(cb, opts)
   end
 
   local now = os.time()
-  if now < teams_throttle_until then
+  if now < teams_throttle_until or now < teams_backoff_until then
+    local reason = now < teams_throttle_until and "throttled" or "backoff"
     if cached_teams then
       cb(cached_teams, nil, {
         source = "associated", cached = true, stale = true,
-        partial = true, reason = "throttled",
+        partial = true, reason = reason,
       })
     else
       local joined = fresh_joined()
       if joined then
         cb(joined, nil, {
           source = "joined", cached = true, stale = true,
-          partial = true, reason = "throttled",
+          partial = true, reason = reason,
         })
       else
-        cb(nil, "[TooManyRequests] teams cache is empty; try again later",
-          { source = "associated", partial = true, reason = "throttled" })
+        local err = reason == "throttled" and "[TooManyRequests] teams cache is empty; try again later"
+          or "teams refresh failed recently; try again later"
+        cb(nil, err, { source = "associated", partial = true, reason = reason })
       end
     end
     return
@@ -815,7 +821,23 @@ function M.list_teams(cb, opts)
     table.insert(teams_inflight, cb)
     return
   end
+  -- explicit refresh (R) also has a minimum interval so mashing R does not
+  -- burn the associatedTeams quota
+  if opts.force and cached_teams and teams_last_fetch > 0
+      and (now - teams_last_fetch) < TEAMS_FORCE_MIN_INTERVAL then
+    cb(cached_teams, nil, { source = "associated", cached = true })
+    return
+  end
   teams_inflight = { cb }
+  teams_last_fetch = now
+  local function note_failure(err)
+    local t = os.time()
+    if is_teams_throttle(err) then
+      teams_throttle_until = t + TEAMS_THROTTLE_COOLDOWN
+    else
+      teams_backoff_until = t + TEAMS_BACKOFF_COOLDOWN
+    end
+  end
   local function finish(teams, err, meta)
     local waiters = teams_inflight or {}
     teams_inflight = nil
@@ -825,9 +847,7 @@ function M.list_teams(cb, opts)
   end
   local joined_fallback
   local function stale_or_fallback(err)
-    if is_teams_throttle(err) then
-      teams_throttle_until = os.time() + TEAMS_THROTTLE_COOLDOWN
-    end
+    note_failure(err)
     if cached_teams then
       finish(cached_teams, nil, {
         source = "associated", cached = true, stale = true,
@@ -860,9 +880,7 @@ function M.list_teams(cb, opts)
     local function fetch(url)
       graph_request_async("read", "GET", url, nil, function(j, e)
         if not j then
-          if is_teams_throttle(e or err) then
-            teams_throttle_until = os.time() + TEAMS_THROTTLE_COOLDOWN
-          end
+          note_failure(e or err)
           if #fallback > 0 then
             cache.save("teams_joined", { teams = fallback, source = "joined" })
             finish(fallback, nil, { source = "joined", partial = true, reason = e or err })
@@ -889,9 +907,7 @@ function M.list_teams(cb, opts)
     graph_request_async("read", "GET", url, nil, function(j, err)
       if not j then
         local throttled = is_teams_throttle(err)
-        if throttled then
-          teams_throttle_until = os.time() + TEAMS_THROTTLE_COOLDOWN
-        end
+        note_failure(err)
         if #all > 0 then
           -- partial page: keep what we got, but mark it stale when throttled so
           -- callers skip the channel fan-out and the next call respects cooldown
@@ -909,6 +925,7 @@ function M.list_teams(cb, opts)
       if nextLink and nextLink ~= "" then
         fetch(nextLink:gsub("^https://graph.microsoft.com/v1.0", ""))
       elseif #all > 0 then
+        teams_backoff_until = 0
         cache.save("teams_associated", { teams = all, source = "associated" })
         finish(all, nil, { source = "associated" })
       else
@@ -928,7 +945,9 @@ end
 -- while the map is fresh (plain opens stay paint-cheap and throttle-safe).
 -- opts: { force = true } (explicit R refresh skips cache), { ttl = secs }.
 local CHANNELS_TTL = 900
+local CHANNELS_FORCE_MIN_INTERVAL = 120
 local channels_throttle_until = 0
+local channels_last_fetch = {}
 local channels_inflight = {} -- team_id -> {cb, ...} (single-flight)
 
 function M.list_channels(team_id, cb, opts)
@@ -949,8 +968,18 @@ function M.list_channels(team_id, cb, opts)
   -- past failure poisoned the cache and must be refetched, not served.
   local have_cached = cached ~= nil and #cached > 0
   if not opts.force and fresh and have_cached then cb(cached, nil, false); return end
-  -- recently throttled: fail fast on stale cache instead of hammering
-  if not opts.force and os.time() < channels_throttle_until then cb(cached or {}, nil, false, true); return end
+  local now = os.time()
+  -- recently throttled: fail fast on stale cache instead of hammering, even
+  -- for explicit R (force) refreshes
+  if now < channels_throttle_until then
+    cb(cached or {}, nil, false, true); return
+  end
+  -- explicit refresh also has a minimum interval per team: mashing R (or
+  -- several open list buffers refreshing) must not fan out allChannels again
+  if opts.force and have_cached and channels_last_fetch[team_id]
+      and (now - channels_last_fetch[team_id]) < CHANNELS_FORCE_MIN_INTERVAL then
+    cb(cached, nil, false); return
+  end
   -- single-flight: coalesce concurrent callers for the same team
   if channels_inflight[team_id] then
     table.insert(channels_inflight[team_id], cb)
@@ -966,6 +995,7 @@ function M.list_channels(team_id, cb, opts)
   end
   auth.ensure_token_async("read", function(token, terr)
     if not token then resolve(nil, terr, false); return end
+    channels_last_fetch[team_id] = os.time()
     local url = config.options.graph_base .. "/teams/" .. team_id .. "/allChannels?$select=id,displayName,description,webUrl,membershipType"
     local cmd = {"curl","-s","--max-time","60","-X","GET", url, "-H","Authorization: Bearer "..token, "-H","Content-Type: application/json", "-w","\n%{http_code}", "-D","-"}
     vim.system(cmd, {text=true}, function(obj)

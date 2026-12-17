@@ -142,6 +142,35 @@ assert(vim.wait(2000, function() return count == 2 end, 20), "inflight callbacks
 assert(#calls == 1, "concurrent calls should share one request")
 assert(seen[1].teams and seen[2].teams, "inflight callbacks missing teams")
 
+-- 5. non-throttle failure: cached list served and refresh backed off
+clear_cache()
+save_stale({ { id = "t1", displayName = "Engineering" } })
+g = reset_graph()
+responses = { { error = { code = "InternalServerError", message = "boom" } } }
+r = call_teams(g)
+assert(wait_for(r), "non-throttle failure callback did not run")
+assert(r.teams and r.teams[1].id == "t1", "cached list not returned on non-throttle failure")
+assert(r.meta.stale and r.meta.partial and r.err == nil, "non-throttle failure meta wrong")
+assert(#calls == 1, "non-throttle failure should hit endpoint once")
+r = call_teams(g)
+assert(wait_for(r), "backoff callback did not run")
+assert(#calls == 1, "non-throttle failure did not back off")
+assert(r.teams and r.teams[1].id == "t1" and r.meta.stale, "backoff did not serve cached list")
+
+-- 6. forced refresh (R) is debounced so mashing R does not refetch
+clear_cache()
+cache.save("teams_associated", { teams = { { id = "t1", displayName = "Engineering" } }, source = "associated" })
+g = reset_graph()
+responses = { { value = { { id = "t2", displayName = "Platform" } } } }
+r = call_teams(g, { force = true })
+assert(wait_for(r), "first forced refresh callback did not run")
+assert(r.teams and r.teams[1].id == "t2" and #calls == 1, "first forced refresh failed")
+responses = { { value = { { id = "t3", displayName = "Other" } } } }
+r = call_teams(g, { force = true })
+assert(wait_for(r), "debounced forced refresh callback did not run")
+assert(#calls == 1, "second forced refresh inside min interval hit Graph")
+assert(r.meta.cached and r.teams and r.teams[1].id == "t2", "debounced force did not return cached list")
+
 print("TEAMS_CACHE_OK")
 vim.fn.delete(tmp, "rf")
 vim.cmd("qa!")
